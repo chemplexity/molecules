@@ -1,5 +1,9 @@
 # Change Log
 
+## 2026-12-02
+
+- Keep ring exits readable around crowded tetrahedral junctions.
+
 ## 2026-11-17
 
 - Retain clean intermediate bond geometry when projecting compact coordination cages.

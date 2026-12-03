@@ -3,6 +3,45 @@ import assert from 'node:assert/strict';
 import { bugMolecules } from '../../../../examples/bug-molecules.js';
 import { parseSMILES } from '../../../../src/io/smiles.js';
 import { generateCoords, refineCoords } from '../../../../src/layout/engine/index.js';
+import { assertFiniteHeavyCoordinates } from '../support/layout-assertions.js';
+
+describe('mixed tetrahedral ring fans', () => {
+  it('keeps ring exits readable around a crowded tetrahedral silicon hub', () => {
+    const target = 'CC(C)(C)[Si](C(O)C1CC(=O)CO1)(C1=CC=CC=C1)C1=CC=CC=C1';
+    const controls = ['CC(C)(C)[Si](C)(C1=CC=CC=C1)C1=CC=CC=C1', 'CC(C)(C)[Si](C(O)C1CC(=O)CO1)(C)C', 'CC(C)(C)[Si](C(O)C1CC(=O)CO1)(C1=CC=CC=C1)C'];
+    for (const smiles of [target, ...controls]) {
+      for (const bondLength of [0.75, 1.5, 3]) {
+        for (const suppressH of [true, false]) {
+          const options = { bondLength, suppressH, auditTelemetry: true };
+          const generated = generateCoords(parseSMILES(smiles), options);
+          const original = structuredClone(generated.coords);
+          const refined = refineCoords(parseSMILES(smiles), { ...options, existingCoords: generated.coords });
+          for (const result of [generated, refined]) {
+            const audit = result.metadata.audit;
+            assert.equal(audit.outwardAxisRingSubstituentFailureCount, 0, `${smiles}, ${bondLength}, suppressH=${suppressH}`);
+            assert.equal(audit.ok, true);
+            assert.equal(audit.visibleHeavyBondCrossingCount, 0);
+            assert.equal(audit.labelOverlapCount, 0);
+            assert.equal(audit.bondLengthFailureCount, 0);
+            if (smiles === target) {
+              assert.ok(audit.maxBondLengthDeviation < 1e-8, `expected exact bond lengths: ${audit.maxBondLengthDeviation}, ${bondLength}, suppressH=${suppressH}`);
+            }
+            assertFiniteHeavyCoordinates(result);
+          }
+          assert.deepEqual(generated.coords, original);
+          if (smiles === target && bondLength === 1.5) {
+            assert.deepEqual(generateCoords(parseSMILES(smiles), options).coords, original);
+          }
+        }
+      }
+    }
+    const fixedCoords = new Map([['C8', { x: 2, y: 3 }]]);
+    const anchored = generateCoords(parseSMILES(target), { fixedCoords });
+    assert.deepEqual(anchored.coords.get('C8'), { x: 2, y: 3 });
+    assert.deepEqual(fixedCoords.get('C8'), { x: 2, y: 3 });
+    assert.equal(bugMolecules.filter(smiles => smiles === target).length, 1);
+  });
+});
 
 const FUSED_IMIDE = 'CC(=C1[C@H]2C(=C(C1=O)c3ccccc3)CN4C(=O)N(CCc5ccccc5)C(=O)[C@]24Cc6ccc(cc6)C(F)(F)F)C';
 const N_METHYL_FUSED_IMIDE = 'CC(=C1[C@H]2C(=C(C1=O)c3ccccc3)CN4C(=O)N(C)C(=O)[C@]24Cc5ccc(cc5)C(F)(F)F)C';

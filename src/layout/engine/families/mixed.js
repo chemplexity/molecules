@@ -20692,6 +20692,89 @@ function swapSiblingSubtreesAroundCenter(layoutGraph, coords, centerAtomId, firs
   return candidateCoords;
 }
 
+/**
+ * Offers alternate slot assignments for compact, unanchored tetrahedral fans
+ * with three independently attached ring sides. A bulky acyclic side can
+ * block the readable ring assignment; turning its outer fan around the
+ * branch root opens clearance without changing any bond lengths.
+ * @param {object} layoutGraph - Layout graph shell.
+ * @param {object} placement - Completed mixed placement candidate.
+ * @param {number} bondLength - Target bond length.
+ * @returns {object} Original placement or an audit-clean rigid alternative.
+ */
+function tryMixedTetrahedralRingFanSlots(layoutGraph, placement, bondLength) {
+  const { coords } = placement;
+  if (!placement.supported || layoutGraph.fixedCoords.size > 0 || layoutGraph.traits.heavyAtomCount > 40 || layoutGraph.rings.length < 3) {
+    return placement;
+  }
+  for (const [centerId, center] of layoutGraph.atoms) {
+    if (!coords.has(centerId) || center.heavyDegree !== 4 || center.chirality || layoutGraph.ringAtomIdSet.has(centerId)) {
+      continue;
+    }
+    const bonds = layoutGraph.bondsByAtomId.get(centerId) ?? [];
+    if (bonds.length !== 4 || bonds.some(bond => bond.kind !== 'covalent' || bond.order !== 1 || bond.aromatic)) {
+      continue;
+    }
+    const seen = new Set();
+    const sides = [];
+    for (const bond of bonds) {
+      const rootId = bond.a === centerId ? bond.b : bond.a;
+      const ids = collectCovalentSubtreeAtomIds(layoutGraph, rootId, centerId);
+      if (!coords.has(rootId) || ids.some(id => seen.has(id) || (layoutGraph.bondsByAtomId.get(id) ?? []).some(edge => edge.kind !== 'covalent'))) {
+        break;
+      }
+      ids.forEach(id => seen.add(id));
+      sides.push({ rootId, ids, hasRing: ids.some(id => layoutGraph.ringAtomIdSet.has(id)) });
+    }
+    const acyclicSide = sides.find(side => !side.hasRing);
+    const ringSides = sides.filter(side => side.hasRing);
+    if (sides.length !== 4 || ringSides.length !== 3 || !acyclicSide) {
+      continue;
+    }
+    const baselineAudit = auditMixedPlacement(layoutGraph, placement, bondLength);
+    if (baselineAudit.outwardAxisRingSubstituentFailureCount === 0) {
+      return placement;
+    }
+
+    const pivot = coords.get(centerId);
+    const angle = (positions, side) => angleOf(sub(positions.get(side.rootId), pivot));
+    const auditCandidate = candidate => auditMixedPlacement(layoutGraph, { ...placement, coords: candidate }, bondLength);
+    const accept = audit => audit.ok && mixedAuditCountsDoNotRegress(audit, baselineAudit);
+    for (const ringSide of ringSides) {
+      const delta = angle(coords, ringSide) - angle(coords, acyclicSide);
+      const swapped = rotateAtomIdsAroundPivot(rotateAtomIdsAroundPivot(coords, acyclicSide.ids, centerId, delta), ringSide.ids, centerId, -delta);
+      const swappedAudit = auditCandidate(swapped);
+      if (accept(swappedAudit)) {
+        return { ...placement, coords: swapped };
+      }
+      if (swappedAudit.ringSubstituentReadabilityFailureCount >= baselineAudit.ringSubstituentReadabilityFailureCount) {
+        continue;
+      }
+      if (layoutGraph.atoms.get(acyclicSide.rootId)?.heavyDegree !== 4 || layoutGraph.atoms.get(acyclicSide.rootId)?.chirality) {
+        continue;
+      }
+      const rootPosition = swapped.get(acyclicSide.rootId);
+      const inwardAngle = angleOf(sub(pivot, rootPosition));
+      const fanAngles = (layoutGraph.bondsByAtomId.get(acyclicSide.rootId) ?? [])
+        .map(bond => (bond.a === acyclicSide.rootId ? bond.b : bond.a))
+        .filter(id => id !== centerId && swapped.has(id))
+        .map(id => angleOf(sub(swapped.get(id), rootPosition)));
+      for (const degrees of [5, -5, 10, -10, 15, -15, 20, -20]) {
+        const rotation = (degrees * Math.PI) / 180;
+        if (fanAngles.some(fanAngle => angularDifference(inwardAngle, fanAngle + rotation) < Math.PI / 3)) {
+          continue;
+        }
+        const candidate = rotateAtomIdsAroundPivot(swapped, acyclicSide.ids, acyclicSide.rootId, rotation);
+        if (accept(auditCandidate(candidate))) {
+          return { ...placement, coords: candidate };
+        }
+      }
+    }
+    break;
+  }
+  return placement;
+}
+
 function carbonylRingSwapAuditImproves(candidateAudit, incumbentAudit) {
   if (!candidateAudit || !incumbentAudit) {
     return false;
@@ -24285,13 +24368,17 @@ function finalizeMixedPlacement(layoutGraph, adjacency, bondLength, state) {
   }
 
   const supported = [...participantAtomIds].every(atomId => coords.has(atomId));
-  return {
-    family: 'mixed',
-    supported,
-    atomIds: [...participantAtomIds],
-    coords,
-    bondValidationClasses: assignBondValidationClass(layoutGraph, participantAtomIds, 'planar', bondValidationClasses, { overwrite: false })
-  };
+  return tryMixedTetrahedralRingFanSlots(
+    layoutGraph,
+    {
+      family: 'mixed',
+      supported,
+      atomIds: [...participantAtomIds],
+      coords,
+      bondValidationClasses: assignBondValidationClass(layoutGraph, participantAtomIds, 'planar', bondValidationClasses, { overwrite: false })
+    },
+    bondLength
+  );
 }
 
 /**
