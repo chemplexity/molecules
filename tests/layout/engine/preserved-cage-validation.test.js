@@ -49,6 +49,35 @@ describe('preserved projected metal-macrocycle validation', () => {
 });
 
 describe('preserved projected-cage validation', () => {
+  it('preserves projected bond validation for a cyclic fused ammonium cage', () => {
+    const smiles = '[NH3+]C12C3COCC(=O)C1OC(=O)C23';
+    for (const bondLength of [0.75, 1.5, 3]) {
+      for (const suppressH of [true, false]) {
+        const options = { bondLength, suppressH, auditTelemetry: true };
+        const generated = generateCoords(parseSMILES(smiles), options);
+        const before = structuredClone(generated.coords);
+        const refined = refineCoords(parseSMILES(smiles), { ...options, existingCoords: generated.coords });
+        assert.equal(generated.metadata.audit.ok, true);
+        assert.equal(refined.metadata.audit.bondLengthFailureCount, 0, `bondLength=${bondLength}, suppressH=${suppressH}`);
+        assert.deepEqual(refined.metadata.audit, generated.metadata.audit);
+        assert.deepEqual(refined.coords, before);
+        assert.deepEqual(generated.coords, before);
+      }
+    }
+    const graph = createLayoutGraph(parseSMILES(smiles), {});
+    const { coords } = generateCoords(parseSMILES(smiles));
+    const ringAtomIds = new Set(graph.ringSystems[0].atomIds);
+    const classes = assignPreservedBondValidationClasses(graph, graph.components[0], new Map(), coords);
+    for (const bond of graph.bonds.values()) {
+      assert.equal(classes.get(bond.id), ringAtomIds.has(bond.a) && ringAtomIds.has(bond.b) ? 'bridged' : 'planar');
+    }
+    for (const factor of [1.2, 1.6]) {
+      const distorted = new Map([...coords].map(([id, p]) => [id, { x: p.x * factor, y: p.y * factor }]));
+      const distortedClasses = assignPreservedBondValidationClasses(graph, graph.components[0], new Map(), distorted);
+      assert.ok(auditLayout(graph, distorted, { bondValidationClasses: distortedClasses }).bondLengthFailureCount > 0);
+    }
+  });
+
   for (const smiles of ['C1CC2CCC1C2', 'C1CC2CCC1CC2', 'C12C3C4C1C5C4C3C25', 'C1C2CC3CC1CC(C2)C3', 'C1CCC2CCC1C2']) {
     for (const bondLength of [0.75, 1.5, 3]) {
       it(`retains valid projected geometry for ${smiles} at ${bondLength}`, () => {

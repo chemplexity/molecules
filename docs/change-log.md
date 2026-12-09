@@ -1,5 +1,13 @@
 # Change Log
 
+## 2026-12-08
+
+- Preserve projected bond validation when refining unchanged cyclic fused cages.
+
+## 2026-12-03
+
+- Prevent overlapping aromatic paths in compact bridged cages.
+
 ## 2026-12-02
 
 - Keep ring exits readable around crowded tetrahedral junctions.

@@ -5443,7 +5443,8 @@ function buildAromaticCappedFiveFiveFourBridgedCoords(layoutGraph, rings, atomId
 
 /**
  * Places a bridged or caged ring system using matched template coordinates
- * when available, then falls back to a Kamada-Kawai seed for unmatched cases.
+ * when available, then falls back to a Kamada-Kawai seed for unmatched cases,
+ * retrying dirty compact two-cap systems with a cap-first traversal.
  * Two or more fixed ring atoms trigger a joint constrained solve, retaining
  * the seed's planar/projected validation class and solving only free atoms.
  * @param {object[]} rings - Ring descriptors in the bridged system.
@@ -5452,7 +5453,8 @@ function buildAromaticCappedFiveFiveFourBridgedCoords(layoutGraph, rings, atomId
  * @returns {{coords: Map<string, {x: number, y: number}>, ringCenters: Map<number, {x: number, y: number}>, placementMode: string}|null} Placement result.
  */
 export function layoutBridgedFamily(rings, bondLength, options = {}) {
-  const placement = buildBridgedSeed(rings, bondLength, options);
+  const initialPlacement = buildBridgedSeed(rings, bondLength, options);
+  const placement = retryBridgedAromaticCapSeeds(rings, bondLength, options, initialPlacement);
   if (!placement) {
     return null;
   }
@@ -5472,6 +5474,67 @@ export function layoutBridgedFamily(rings, bondLength, options = {}) {
   const coords = new Map([...placement.coords, ...constrained]);
   const ringCenters = new Map(rings.map(ring => [ring.id, centroid(ring.atomIds.map(id => coords.get(id)))]));
   return { ...placement, coords, ringCenters, bondValidationClasses, placementMode: 'constrained-ring-system' };
+}
+
+/**
+ * Re-seeds a dirty compact bridged cage from each aromatic cap instead of
+ * trusting the initial cycle order, which can change with pendant branches.
+ * Keep fused neighbors together before traversing a shared bridge. Only a
+ * fully audited, crossing-free alternative can replace the initial seed.
+ * @param {object[]} rings - Rings in the bridged system.
+ * @param {number} bondLength - Target bond length.
+ * @param {object} options - Family placement options.
+ * @param {object|null} initialPlacement - Initial seed.
+ * @returns {object|null} Initial or clean alternate placement.
+ */
+function retryBridgedAromaticCapSeeds(rings, bondLength, options, initialPlacement) {
+  if (initialPlacement?.placementMode !== 'projected-kamada-kawai' || initialPlacement.coords.size > BRIDGED_KK_LIMITS.fastAtomLimit || options.templateId) {
+    return initialPlacement;
+  }
+  const caps = rings.filter(ring => ring.aromatic);
+  if (caps.length !== 2 || rings.length < 4 || rings.length > 6) {
+    return initialPlacement;
+  }
+  const { layoutGraph } = options;
+  const atomIds = [...initialPlacement.coords.keys()];
+  if (atomIds.some(id => layoutGraph.fixedCoords.has(id)) || containsMetalAtom(layoutGraph, atomIds)) {
+    return initialPlacement;
+  }
+  const ringById = new Map(rings.map(ring => [ring.id, ring]));
+  const connections = (layoutGraph.ringConnections ?? []).filter(edge => ringById.has(edge.firstRingId) && ringById.has(edge.secondRingId));
+  if (!connections.some(edge => edge.kind === 'bridged') || !connections.some(edge => edge.kind === 'fused')) {
+    return initialPlacement;
+  }
+  const initialAudit = auditBridgedPlacementCandidate(layoutGraph, atomIds, initialPlacement.coords, bondLength);
+  if (initialAudit?.ok !== false) {
+    return initialPlacement;
+  }
+  const seenOrders = new Set([rings.map(ring => ring.id).join(':')]);
+  for (const cap of caps) {
+    const order = [cap];
+    const added = new Set([cap.id]);
+    while (order.length < rings.length) {
+      const available = connections.filter(edge => added.has(edge.firstRingId) !== added.has(edge.secondRingId));
+      const edge = available.find(connection => connection.kind === 'fused') ?? available[0];
+      if (!edge) {
+        break;
+      }
+      const nextId = added.has(edge.firstRingId) ? edge.secondRingId : edge.firstRingId;
+      added.add(nextId);
+      order.push(ringById.get(nextId));
+    }
+    const key = order.map(ring => ring.id).join(':');
+    if (order.length !== rings.length || seenOrders.has(key)) {
+      continue;
+    }
+    seenOrders.add(key);
+    const candidate = buildBridgedSeed(order, bondLength, options);
+    const audit = candidate?.placementMode === initialPlacement.placementMode && auditBridgedPlacementCandidate(layoutGraph, atomIds, candidate.coords, bondLength);
+    if (audit?.ok && audit.visibleHeavyBondCrossingCount === 0 && audit.labelOverlapCount === 0) {
+      return candidate;
+    }
+  }
+  return initialPlacement;
 }
 
 /**

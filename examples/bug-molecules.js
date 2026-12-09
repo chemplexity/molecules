@@ -686,5 +686,6 @@ export const bugMolecules = [
   '[Co]123(NCCCN1)(NCCCN2)NCCCN3',
   '[Co]123(NCCCCN1)(NCCCCN2)NCCCCN3',
   '[Cu]12[S@]34[Cu]5[Cu@]13[Cu@]245',
-  'CC(C)(C)[Si](C(O)C1CC(=O)CO1)(C1=CC=CC=C1)C1=CC=CC=C1'
+  'CC(C)(C)[Si](C(O)C1CC(=O)CO1)(C1=CC=CC=C1)C1=CC=CC=C1',
+  'BrC1=CC=C2CC3C(CC2=C1)C1OC3C2=CC=CC=C12'
 ];

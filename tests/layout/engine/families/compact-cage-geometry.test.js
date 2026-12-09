@@ -1,9 +1,53 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { bugMolecules } from '../../../../examples/bug-molecules.js';
-import { parseSMILES } from '../../../../src/io/smiles.js';
+import { parseSMILES, toSMILES } from '../../../../src/io/smiles.js';
 import { generateCoords, refineCoords } from '../../../../src/layout/engine/api.js';
 import { assertFiniteHeavyCoordinates } from '../support/layout-assertions.js';
+
+describe('bridged cages with two aromatic caps', () => {
+  const brominated = 'BrC1=CC=C2CC3C(CC2=C1)C1OC3C2=CC=CC=C12';
+
+  it('separates the aromatic paths through generation and refinement', () => {
+    const reordered = toSMILES(parseSMILES(brominated));
+    assert.notEqual(reordered, brominated);
+    for (const smiles of [brominated, reordered, brominated.slice(2), 'BrC1=CC=C2CC3C(CC2=C1)C1OC3CC1']) {
+      for (const bondLength of [0.75, 1.5, 3]) {
+        for (const suppressH of [true, false]) {
+          const options = { bondLength, suppressH, auditTelemetry: true };
+          const generated = generateCoords(parseSMILES(smiles), options);
+          const before = structuredClone(generated.coords);
+          const refined = refineCoords(parseSMILES(smiles), { ...options, existingCoords: generated.coords });
+          for (const result of [generated, refined]) {
+            const audit = result.metadata.audit;
+            assert.equal(audit.severeOverlapCount, 0, `${smiles} at ${bondLength}, suppressH=${suppressH}`);
+            assert.equal(audit.ok, true);
+            assert.equal(audit.bondLengthFailureCount, 0);
+            assert.equal(audit.visibleHeavyBondCrossingFailureCount, 0);
+            assert.equal(audit.labelOverlapCount, 0);
+            assertFiniteHeavyCoordinates(result);
+          }
+          assert.deepEqual(generated.coords, before);
+          if (smiles === brominated && bondLength === 1.5) {
+            assert.deepEqual(generateCoords(parseSMILES(smiles), options).coords, before);
+          }
+        }
+      }
+    }
+    assert.equal(bugMolecules.filter(smiles => smiles === brominated).length, 1);
+  });
+
+  it('preserves an explicit ring anchor', () => {
+    const generated = generateCoords(parseSMILES(brominated));
+    const fixedCoords = new Map([['C8', { ...generated.coords.get('C8') }]]);
+    const before = structuredClone(fixedCoords);
+    const anchored = generateCoords(parseSMILES(brominated), { fixedCoords });
+    assert.deepEqual(anchored.coords.get('C8'), before.get('C8'));
+    assert.deepEqual(fixedCoords, before);
+    assert.equal(anchored.metadata.audit.fixedCoordinateViolationCount, 0);
+    assert.equal(anchored.metadata.audit.ok, true);
+  });
+});
 
 {
   const HETEROCYCLIC_CAGE = 'C1OC2CC3(CNC4=CON=C34)C1O2';

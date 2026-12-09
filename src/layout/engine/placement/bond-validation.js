@@ -103,8 +103,9 @@ function supportsProjectedFusedFallback(candidate) {
 /**
  * Detects preserved projected geometry from bounded placement fallbacks. This
  * covers hybrid macrocycles whose dedicated placer cannot cover the whole ring
- * system and compact fused cages whose planar placement was replaced by a
- * bridged/KK candidate. Multiple planar failures are required so an isolated
+ * system, compact fused cages placed by a bridged/KK fallback, and nonaromatic
+ * pericondensed fused systems that use projected validation directly.
+ * Multiple planar failures are required so an isolated
  * malformed bond cannot relax an otherwise planar scaffold. Fused candidates
  * must also contain both compression and extension, distinguishing a projected
  * cage pose from uniform scaling of an ordinary fused layout. Multi-ring metal
@@ -121,10 +122,15 @@ function hasProjectedFallbackGeometry(layoutGraph, candidate, coords) {
     return false;
   }
   const ringIds = new Set(candidate.ringIds);
-  const connectionKinds = new Set(layoutGraph.ringConnections.filter(connection => ringIds.has(connection.firstRingId) && ringIds.has(connection.secondRingId)).map(connection => connection.kind));
+  const connections = layoutGraph.ringConnections.filter(connection => ringIds.has(connection.firstRingId) && ringIds.has(connection.secondRingId));
+  const connectionKinds = new Set(connections.map(connection => connection.kind));
   const projectedMetalMacrocycle = candidate.family === 'macrocycle' && candidate.ringIds.length >= 3 && candidate.atomIds.some(id => isMetalAtom(layoutGraph.sourceMolecule.atoms.get(id)));
   const projectedHybridMacrocycle = candidate.family === 'macrocycle' && (connectionKinds.size >= 2 || projectedMetalMacrocycle);
-  const projectedFusedFallback = supportsProjectedFusedFallback(candidate);
+  // An unmatched fused ring system is connected and has only fused edges.
+  // At least one edge per ring therefore means its adjacency contains a cycle,
+  // which is precisely what routes fresh placement through the pericondensed path.
+  const projectedPericondensed = candidate.family === 'fused' && candidate.aromaticRingCount === 0 && connections.length >= ringIds.size;
+  const projectedFusedFallback = supportsProjectedFusedFallback(candidate) || projectedPericondensed;
   if (!projectedHybridMacrocycle && !projectedFusedFallback) {
     return false;
   }
@@ -254,7 +260,7 @@ function hasProjectedWholeComponentGeometry(layoutGraph, component, coords) {
  * @param {object} layoutGraph - Layout graph shell.
  * @param {{atomIds: string[]}} component - Preserved connected component.
  * @param {Map<string, 'planar'|'bridged'|'haptic'>} [targetMap] - Output map.
- * @param {Map<string, {x: number, y: number}>|null} [coords] - Preserved coordinates used to reconstruct projected hybrid macrocycles.
+ * @param {Map<string, {x: number, y: number}>|null} [coords] - Preserved coordinates used to reconstruct projected ring or component geometry.
  * @returns {Map<string, 'planar'|'bridged'|'haptic'>} Updated validation classes.
  */
 export function assignPreservedBondValidationClasses(layoutGraph, component, targetMap = new Map(), coords = null) {
