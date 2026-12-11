@@ -1,5 +1,17 @@
 # Change Log
 
+## 2026-12-11
+
+- Preserve projected bond validation for unchanged spiro macrocycles.
+
+## 2026-12-10
+
+- Prioritize nearby ring roots when mixed layouts have crossed branches.
+
+## 2026-12-09
+
+- Keep bulky branches clear when choosing compact bridged cage projections.
+
 ## 2026-12-08
 
 - Preserve projected bond validation when refining unchanged cyclic fused cages.

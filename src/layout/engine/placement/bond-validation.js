@@ -105,6 +105,9 @@ function supportsProjectedFusedFallback(candidate) {
  * covers hybrid macrocycles whose dedicated placer cannot cover the whole ring
  * system, compact fused cages placed by a bridged/KK fallback, and nonaromatic
  * pericondensed fused systems that use projected validation directly.
+ * Spiro-only macrocycles also use the incomplete-seed fallback, but require
+ * all nonplanar bond lengths to be local to spiro junctions so a uniformly
+ * distorted or otherwise stretched macrocycle is not reclassified.
  * Multiple planar failures are required so an isolated
  * malformed bond cannot relax an otherwise planar scaffold. Fused candidates
  * must also contain both compression and extension, distinguishing a projected
@@ -126,15 +129,17 @@ function hasProjectedFallbackGeometry(layoutGraph, candidate, coords) {
   const connectionKinds = new Set(connections.map(connection => connection.kind));
   const projectedMetalMacrocycle = candidate.family === 'macrocycle' && candidate.ringIds.length >= 3 && candidate.atomIds.some(id => isMetalAtom(layoutGraph.sourceMolecule.atoms.get(id)));
   const projectedHybridMacrocycle = candidate.family === 'macrocycle' && (connectionKinds.size >= 2 || projectedMetalMacrocycle);
+  const projectedSpiroMacrocycle = candidate.family === 'macrocycle' && !projectedHybridMacrocycle && connectionKinds.size === 1 && connectionKinds.has('spiro');
   // An unmatched fused ring system is connected and has only fused edges.
   // At least one edge per ring therefore means its adjacency contains a cycle,
   // which is precisely what routes fresh placement through the pericondensed path.
   const projectedPericondensed = candidate.family === 'fused' && candidate.aromaticRingCount === 0 && connections.length >= ringIds.size;
   const projectedFusedFallback = supportsProjectedFusedFallback(candidate) || projectedPericondensed;
-  if (!projectedHybridMacrocycle && !projectedFusedFallback) {
+  if (!projectedHybridMacrocycle && !projectedSpiroMacrocycle && !projectedFusedFallback) {
     return false;
   }
 
+  const spiroJunctionIds = projectedSpiroMacrocycle ? new Set(connections.flatMap(connection => connection.sharedAtomIds)) : null;
   const atomIds = new Set(candidate.atomIds);
   const bondLength = layoutGraph.options.bondLength;
   let planarFailureCount = 0;
@@ -162,6 +167,9 @@ function hasProjectedFallbackGeometry(layoutGraph, candidate, coords) {
       return false;
     }
     if (ratio < AUDIT_PLANAR_VALIDATION.minBondLengthFactor || ratio > AUDIT_PLANAR_VALIDATION.maxBondLengthFactor) {
+      if (spiroJunctionIds && !spiroJunctionIds.has(bond.a) && !spiroJunctionIds.has(bond.b)) {
+        return false;
+      }
       planarFailureCount++;
       if (ratio < AUDIT_PLANAR_VALIDATION.minBondLengthFactor) {
         compressedPlanarFailureCount++;

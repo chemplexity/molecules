@@ -8,6 +8,47 @@ import { layoutKamadaKawai } from '../../../../src/layout/engine/geometry/kk-lay
 import { enumerateBridgePaths, orientBridgedSeed, projectBridgePaths } from '../../../../src/layout/engine/families/bridge-projection.js';
 import { assertFiniteHeavyCoordinates } from '../support/layout-assertions.js';
 
+describe('projected bridged cage branch placement', () => {
+  const polyeneCage = String.raw`CCC\C=C/C=C/C=C/[C@]12O[C@@H]3[C@@H]4[C@@H]5O[C@]5(CO)[C@@H](O)[C@@]6(O)[C@@H](C=C(C)C6=O)[C@@]4(O1)[C@H](C)[C@@H](OC(=O)C)[C@]3(O2)C(=C)C`;
+
+  it('chooses a cage projection with room for the unsaturated branches', () => {
+    for (const bondLength of [0.75, 1.5, 3]) {
+      for (const suppressH of [true, false]) {
+        const options = { bondLength, suppressH, auditTelemetry: true };
+        const generated = generateCoords(parseSMILES(polyeneCage), options);
+        const before = structuredClone(generated.coords);
+        const refined = refineCoords(parseSMILES(polyeneCage), { ...options, existingCoords: generated.coords });
+        for (const result of [generated, refined]) {
+          const audit = result.metadata.audit;
+          assert.equal(audit.severeOverlapCount, 0, `${bondLength}, suppressH=${suppressH}`);
+          assert.equal(audit.visibleHeavyBondCrossingFailureCount, 0);
+          assert.equal(audit.bondLengthFailureCount, 0);
+          assert.equal(audit.labelOverlapCount, 0);
+          assert.equal(audit.stereoContradiction, false);
+          assert.equal(audit.ok, true);
+          assertFiniteHeavyCoordinates(result);
+        }
+        assert.deepEqual(generated.coords, before);
+        if (bondLength === 1.5) {
+          assert.deepEqual(generateCoords(parseSMILES(polyeneCage), options).coords, before);
+          const hydroxylCage = polyeneCage.replace(/C\(=C\)C$/, 'O');
+          const control = generateCoords(parseSMILES(hydroxylCage), options);
+          assert.equal(control.metadata.audit.ok, true);
+          assert.equal(refineCoords(parseSMILES(hydroxylCage), { ...options, existingCoords: control.coords }).metadata.audit.ok, true);
+        }
+      }
+    }
+    const initial = generateCoords(parseSMILES(polyeneCage));
+    const fixedCoords = new Map([['C45', { ...initial.coords.get('C45') }]]);
+    const fixedBefore = structuredClone(fixedCoords);
+    const anchored = refineCoords(parseSMILES(polyeneCage), { fixedCoords, existingCoords: initial.coords });
+    assert.deepEqual(anchored.coords.get('C45'), fixedBefore.get('C45'));
+    assert.deepEqual(fixedCoords, fixedBefore);
+    assert.equal(anchored.metadata.audit.ok, true);
+    assert.equal(bugMolecules.filter(smiles => smiles === polyeneCage).length, 1);
+  });
+});
+
 {
   const AMINO_CAGE = 'CC1(O)CC2CC(N)C1(C)C1OCCC21';
 

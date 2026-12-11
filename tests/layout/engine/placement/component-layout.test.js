@@ -1,9 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSMILES } from '../../../../src/io/index.js';
+import { bugMolecules } from '../../../../examples/bug-molecules.js';
+import { generateCoords, refineCoords } from '../../../../src/layout/engine/api.js';
 import { auditLayout } from '../../../../src/layout/engine/audit/audit.js';
 import { createLayoutGraph } from '../../../../src/layout/engine/model/layout-graph.js';
 import { layoutSupportedComponents } from '../../../../src/layout/engine/placement/component-layout.js';
+import { assertFiniteHeavyCoordinates } from '../support/layout-assertions.js';
 import {
   makeBibenzyl,
   makeBisLigatedOrganometallic,
@@ -22,6 +25,46 @@ const RUN_LAYOUT_STRESS_TESTS = process.env.RUN_LAYOUT_STRESS === '1';
 const stressIt = RUN_LAYOUT_STRESS_TESTS ? it : it.skip;
 
 describe('layout/engine/placement/component-layout', () => {
+  it('places crowded aryl linkers without crossing the neighboring ring exit', () => {
+    const smiles = 'O[C@@H](C[C@@H](Cc1ccccc1)C(=O)NC2[C@H](O)Cc3ccccc23)CN4[C@@H](Cc5ccccc5)C[C@H](Cc6cccc(c6)C(=O)NCCN7CCOCC7)C4=O';
+    const shortenedArm = smiles.replace('C(=O)NCCN7CCOCC7', 'C');
+    const shortenedBenzyl = smiles.replace('Cc5ccccc5', 'C');
+    for (const [fixture, scales] of [
+      [smiles, [0.75, 1.5, 3]],
+      [shortenedArm, [0.75, 1.5, 3]],
+      [shortenedBenzyl, [1.5]]
+    ]) {
+      for (const bondLength of scales) {
+        for (const suppressH of [true, false]) {
+          const options = { bondLength, suppressH, auditTelemetry: true };
+          const generated = generateCoords(parseSMILES(fixture), options);
+          const before = structuredClone(generated.coords);
+          const refined = refineCoords(parseSMILES(fixture), { ...options, existingCoords: generated.coords });
+          for (const result of [generated, refined]) {
+            const audit = result.metadata.audit;
+            assert.equal(audit.visibleHeavyBondCrossingFailureCount, 0, `${fixture}, ${bondLength}, suppressH=${suppressH}`);
+            assert.equal(audit.ringSubstituentReadabilityFailureCount, 0);
+            assert.equal(audit.labelOverlapCount, 0);
+            assert.equal(audit.stereoContradiction, false);
+            assert.ok(audit.maxBondLengthDeviation < 1e-8);
+            assert.equal(audit.ok, true);
+            assertFiniteHeavyCoordinates(result);
+          }
+          assert.deepEqual(generated.coords, before);
+          if (fixture === smiles && bondLength === 1.5 && suppressH) {
+            assert.deepEqual(generateCoords(parseSMILES(fixture), options).coords, before);
+            const fixedCoords = new Map([['C42', { ...before.get('C42') }]]);
+            const anchored = refineCoords(parseSMILES(fixture), { ...options, existingCoords: generated.coords, fixedCoords });
+            assert.deepEqual(anchored.coords.get('C42'), before.get('C42'));
+            assert.deepEqual(fixedCoords.get('C42'), before.get('C42'));
+            assert.equal(anchored.metadata.audit.ok, true);
+          }
+        }
+      }
+    }
+    assert.equal(bugMolecules.filter(example => example === smiles).length, 1);
+  });
+
   it('lays out supported components including ring scaffolds with substituents', () => {
     const graph = createLayoutGraph(makeMethylbenzene());
     const result = layoutSupportedComponents(graph);

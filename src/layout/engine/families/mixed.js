@@ -3730,6 +3730,46 @@ function shouldRetryMixedWithAlternateRoot(layoutGraph, scaffoldPlan, placementA
   return hasMixedRootRetryDefect(layoutGraph, placementAudit, metrics);
 }
 
+/**
+ * Prioritizes alternate roots by distance to crossed branches when all visible
+ * crossings are invalid and the current placement also has an unreadable ring
+ * exit. Unrelated ring roots can otherwise consume the entire retry budget.
+ * @param {object} layoutGraph - Layout graph shell.
+ * @param {Map<string, string[]>} adjacency - Component adjacency map.
+ * @param {object[]} candidates - Alternate ring-root candidates.
+ * @param {object} placement - Current mixed placement.
+ * @param {object} audit - Current placement audit.
+ * @returns {object[]} Candidates in retry order, preserving ties.
+ */
+function prioritizeMixedCrossingRoots(layoutGraph, adjacency, candidates, placement, audit) {
+  if (
+    candidates.length <= MIXED_ROOT_RETRY_LIMITS.maxAlternateRootCandidates ||
+    layoutGraph.fixedCoords.size > 0 ||
+    audit.ringSubstituentReadabilityFailureCount === 0 ||
+    audit.visibleHeavyBondCrossingFailureCount === 0 ||
+    audit.visibleHeavyBondCrossingFailureCount !== audit.visibleHeavyBondCrossingCount
+  ) {
+    return candidates;
+  }
+
+  const crossings = findVisibleHeavyBondCrossings(layoutGraph, placement.coords);
+  const distances = new Map(crossings.flatMap(crossing => [...crossing.firstAtomIds, ...crossing.secondAtomIds]).map(id => [id, 0]));
+  const queue = [...distances.keys()];
+  for (let index = 0; index < queue.length; index++) {
+    const id = queue[index];
+    for (const neighborId of adjacency.get(id) ?? []) {
+      if (!distances.has(neighborId)) {
+        distances.set(neighborId, distances.get(id) + 1);
+        queue.push(neighborId);
+      }
+    }
+  }
+  return candidates
+    .map(candidate => ({ candidate, distance: Math.min(...candidate.atomIds.map(id => distances.get(id) ?? Infinity)) }))
+    .sort((first, second) => first.distance - second.distance)
+    .map(({ candidate }) => candidate);
+}
+
 function directAttachmentNeighborSignature(layoutGraph, atomId) {
   const atom = layoutGraph.atoms.get(atomId);
   if (!atom) {
@@ -6605,19 +6645,32 @@ function computeRingSystemLayout(layoutGraph, ringSystem, bondLength, templateId
       }
     }
 
-    if (!shouldTryBridgedRingSystemRescue(ringSystem, templateId, bestAudit)) {
-      return bestPlacement;
+    if (shouldTryBridgedRingSystemRescue(ringSystem, templateId, bestAudit)) {
+      const spiroRescuePlacement = wrapRingSystemPlacementResult(
+        layoutGraph,
+        ringSystem,
+        family,
+        layoutSpiroFamily(rings, ringAdj, ringConnectionByPair, bondLength, { layoutGraph, templateId }),
+        templateId
+      );
+      const spiroRescueAudit = auditRingSystemPlacement(layoutGraph, ringSystem, spiroRescuePlacement, bondLength);
+      if (isBetterRingSystemPlacement(spiroRescuePlacement, bestPlacement, spiroRescueAudit, bestAudit)) {
+        bestPlacement = spiroRescuePlacement;
+      }
     }
-
-    const spiroRescuePlacement = wrapRingSystemPlacementResult(
-      layoutGraph,
-      ringSystem,
-      family,
-      layoutSpiroFamily(rings, ringAdj, ringConnectionByPair, bondLength, { layoutGraph, templateId }),
-      templateId
-    );
-    const spiroRescueAudit = auditRingSystemPlacement(layoutGraph, ringSystem, spiroRescuePlacement, bondLength);
-    return isBetterRingSystemPlacement(spiroRescuePlacement, bestPlacement, spiroRescueAudit, bestAudit) ? spiroRescuePlacement : bestPlacement;
+    if (
+      !templateId &&
+      initialBridgedPlacement?.placementMode === 'projected-kamada-kawai' &&
+      initialBridgedPlacement.coords !== bestPlacement?.coords &&
+      initialBridgedPlacement.coords.size === ringSystem.atomIds.length &&
+      ringSystem.atomIds.length <= BRIDGED_KK_LIMITS.fastAtomLimit &&
+      rings.length <= 6 &&
+      connectionKinds.has('fused') &&
+      connectionKinds.has('bridged')
+    ) {
+      return { ...bestPlacement, originalBridgedSeed: initialBridgedPlacement };
+    }
+    return bestPlacement;
   }
   if (family === 'fused') {
     if (shouldShortCircuitToFusedCageKk(ringSystem.atomIds.length, ringSystem.ringIds.length, templateId)) {
@@ -24439,6 +24492,11 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
   const rootPlacementMetricsCache = new WeakMap();
   const rootPreviewScoreCache = new WeakMap();
 
+  const bridgedRootRetry = tryMixedOriginalBridgedRoot(layoutGraph, component, adjacency, resolvedScaffoldPlan, bondLength, options, initialization.state.rootRingSystem, primaryAudit);
+  if (bridgedRootRetry) {
+    return bridgedRootRetry;
+  }
+
   if (shouldTryMacrocycleMixedRootKamadaKawaiRescue(layoutGraph, resolvedScaffoldPlan, primaryAudit, options)) {
     const rootRingSystemId = Number(resolvedScaffoldPlan.rootScaffold.id.slice('ring-system:'.length));
     for (const kkRootLayout of buildMacrocycleMixedRootKamadaKawaiLayouts(layoutGraph, resolvedScaffoldPlan, bondLength, primaryResult.coords)) {
@@ -24470,9 +24528,8 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
   }
 
   let rootRetryAttemptCount = 0;
-  const alternateRootCandidates = (resolvedScaffoldPlan.candidates ?? [])
-    .filter(candidate => candidate.type === 'ring-system' && candidate.id !== resolvedScaffoldPlan.rootScaffold.id)
-    .slice(0, MIXED_ROOT_RETRY_LIMITS.maxAlternateRootCandidates);
+  const ringRootCandidates = (resolvedScaffoldPlan.candidates ?? []).filter(candidate => candidate.type === 'ring-system' && candidate.id !== resolvedScaffoldPlan.rootScaffold.id);
+  const alternateRootCandidates = prioritizeMixedCrossingRoots(layoutGraph, adjacency, ringRootCandidates, bestPlacement, bestAudit).slice(0, MIXED_ROOT_RETRY_LIMITS.maxAlternateRootCandidates);
 
   for (const alternateRootCandidate of alternateRootCandidates) {
     rootRetryAttemptCount++;
@@ -24501,4 +24558,45 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
     rootRetryAttemptCount,
     rootRetryUsed: bestPlacement.rootScaffoldId !== primaryResult.rootScaffoldId
   };
+}
+
+/**
+ * Gives a discarded bridged root one full branch-placement trial when the
+ * selected cage leaves both a severe contact and an invalid crossing. Core-only
+ * ranking cannot see where full branches will land after placement.
+ * @param {object} layoutGraph - Layout graph shell.
+ * @param {object} component - Connected component.
+ * @param {Map<string, string[]>} adjacency - Component adjacency.
+ * @param {object} scaffoldPlan - Current scaffold plan.
+ * @param {number} bondLength - Target bond length.
+ * @param {object|null} options - Mixed placement overrides.
+ * @param {object|null} ringSystem - Selected root ring system.
+ * @param {object} baselineAudit - Completed placement audit.
+ * @returns {object|null} A clean alternate placement, or null.
+ */
+function tryMixedOriginalBridgedRoot(layoutGraph, component, adjacency, scaffoldPlan, bondLength, options, ringSystem, baselineAudit) {
+  if (
+    options?.rootLayoutOverride ||
+    !ringSystem ||
+    layoutGraph.fixedCoords.size > 0 ||
+    layoutGraph.traits.containsMetal ||
+    baselineAudit.severeOverlapCount === 0 ||
+    baselineAudit.visibleHeavyBondCrossingFailureCount === 0 ||
+    (component.heavyAtomCount ?? heavyAtomCountInIds(layoutGraph, component.atomIds)) > 48 ||
+    scaffoldPlan.candidates.filter(candidate => candidate.type === 'ring-system').length !== 1
+  ) {
+    return null;
+  }
+  const seed = layoutRingSystem(layoutGraph, ringSystem, bondLength, scaffoldPlan.rootScaffold.templateId ?? null)?.originalBridgedSeed;
+  if (!seed) {
+    return null;
+  }
+  const alternate = layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPlan, bondLength, {
+    ...options,
+    disableAlternateRootRetry: true,
+    disableMacrocycleKamadaKawaiRootRetry: true,
+    rootLayoutOverride: { ringSystemId: ringSystem.id, layout: seed }
+  });
+  const audit = auditMixedPlacement(layoutGraph, alternate, bondLength);
+  return alternate.supported && audit.ok && mixedAuditCountsDoNotRegress(audit, baselineAudit) ? alternate : null;
 }

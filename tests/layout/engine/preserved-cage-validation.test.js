@@ -9,6 +9,47 @@ import { AUDIT_CORPUS } from './support/audit-corpus.js';
 
 const SUBSTITUTED_QUATERNARY_CAGE = 'CC[N+]12CCC(CC1)CC2OC1(CCCN(C1)C(=O)CC1=CC=CC(OC(C)C)=C1)C1=CC=C(Cl)C(Cl)=C1';
 
+describe('preserved projected spiro macrocycle validation', () => {
+  it('keeps unchanged spiro junction bonds valid without relaxing unrelated strain', () => {
+    const smiles = String.raw`NC(=O)C[C@@H]1NC(=O)C2(CCCCC2)NC(=O)C[C@H](\C=C\C[C@H](CNC1=O)CC1=CC=CC2=CC=CC=C12)C1=CC=C(C=C1)CP(O)(O)=O`;
+    for (const bondLength of [0.75, 1.5, 3]) {
+      for (const suppressH of [true, false]) {
+        const options = { bondLength, suppressH, auditTelemetry: true };
+        const generated = generateCoords(parseSMILES(smiles), options);
+        const before = structuredClone(generated.coords);
+        const refined = refineCoords(parseSMILES(smiles), { ...options, existingCoords: generated.coords });
+        assert.equal(generated.metadata.audit.ok, true);
+        assert.equal(refined.metadata.audit.bondLengthFailureCount, 0, `${bondLength}, suppressH=${suppressH}`);
+        assert.deepEqual(refined.metadata.audit, generated.metadata.audit);
+        assert.deepEqual(refined.coords, before);
+        assert.deepEqual(generated.coords, before);
+      }
+    }
+
+    const generated = generateCoords(parseSMILES(smiles));
+    const { layoutGraph: graph, coords } = generated;
+    const classes = assignPreservedBondValidationClasses(graph, graph.components[0], new Map(), coords);
+    const macrocycle = new Set(graph.ringSystems.find(system => system.ringIds.some(id => graph.ringById.get(id).size >= 12)).atomIds);
+    for (const bond of graph.bonds.values()) {
+      assert.equal(classes.get(bond.id), macrocycle.has(bond.a) && macrocycle.has(bond.b) ? 'bridged' : 'planar');
+    }
+    for (const factor of [1.2, 1.6]) {
+      const distorted = new Map([...coords].map(([id, position]) => [id, { x: position.x * factor, y: position.y * factor }]));
+      const distortedClasses = assignPreservedBondValidationClasses(graph, graph.components[0], new Map(), distorted);
+      assert.ok(auditLayout(graph, distorted, { bondValidationClasses: distortedClasses }).bondLengthFailureCount > 0);
+      assert.ok([...distortedClasses.values()].every(value => value === 'planar'));
+    }
+
+    for (const suppressH of [true, false]) {
+      const control = smiles.replace('C2(CCCCC2)', 'C');
+      const generated = generateCoords(parseSMILES(control), { suppressH });
+      const refined = refineCoords(parseSMILES(control), { suppressH, existingCoords: generated.coords });
+      assert.equal(generated.metadata.audit.ok, true);
+      assert.equal(refined.metadata.audit.ok, true);
+    }
+  });
+});
+
 describe('preserved projected metal-macrocycle validation', () => {
   for (const sourceIndex of [21728, 10515]) {
     for (const bondLength of [0.75, 1.5, 3]) {

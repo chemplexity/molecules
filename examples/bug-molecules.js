@@ -687,5 +687,7 @@ export const bugMolecules = [
   '[Co]123(NCCCCN1)(NCCCCN2)NCCCCN3',
   '[Cu]12[S@]34[Cu]5[Cu@]13[Cu@]245',
   'CC(C)(C)[Si](C(O)C1CC(=O)CO1)(C1=CC=CC=C1)C1=CC=CC=C1',
-  'BrC1=CC=C2CC3C(CC2=C1)C1OC3C2=CC=CC=C12'
+  'BrC1=CC=C2CC3C(CC2=C1)C1OC3C2=CC=CC=C12',
+  String.raw`CCC\C=C/C=C/C=C/[C@]12O[C@@H]3[C@@H]4[C@@H]5O[C@]5(CO)[C@@H](O)[C@@]6(O)[C@@H](C=C(C)C6=O)[C@@]4(O1)[C@H](C)[C@@H](OC(=O)C)[C@]3(O2)C(=C)C`,
+  'O[C@@H](C[C@@H](Cc1ccccc1)C(=O)NC2[C@H](O)Cc3ccccc23)CN4[C@@H](Cc5ccccc5)C[C@H](Cc6cccc(c6)C(=O)NCCN7CCOCC7)C4=O'
 ];
