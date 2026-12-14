@@ -62,7 +62,16 @@ import { computeMacrocycleAngularBudgets, layoutMacrocycleFamily, layoutMacrocyc
 import { layoutSpiroFamily } from './spiro.js';
 import { classifyRingSystemFamily } from '../model/scaffold-plan.js';
 import { isMetalAtom } from '../topology/metal-centers.js';
-import { BRIDGED_KK_LIMITS, BRIDGED_VALIDATION, IMPROVEMENT_EPSILON, RING_SUBSTITUENT_READABILITY_LIMITS, RING_SYSTEM_RESCUE_LIMITS, SEVERE_OVERLAP_FACTOR, atomPairKey } from '../constants.js';
+import {
+  BRIDGED_KK_LIMITS,
+  BRIDGED_VALIDATION,
+  DEFAULT_BOND_LENGTH,
+  IMPROVEMENT_EPSILON,
+  RING_SUBSTITUENT_READABILITY_LIMITS,
+  RING_SYSTEM_RESCUE_LIMITS,
+  SEVERE_OVERLAP_FACTOR,
+  atomPairKey
+} from '../constants.js';
 
 const LINKER_ZIGZAG_TURN_ANGLE = Math.PI / 3;
 const EXACT_TRIGONAL_CONTINUATION_ANGLE = (2 * Math.PI) / 3;
@@ -24492,6 +24501,12 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
   const rootPlacementMetricsCache = new WeakMap();
   const rootPreviewScoreCache = new WeakMap();
 
+  const uncrossedArylPlacement =
+    options?.disableAlternateRootRetry || options?.conservativeAttachmentScoring ? null : tryMixedCrossedArylBranches(layoutGraph, resolvedScaffoldPlan, primaryResult, primaryAudit, bondLength);
+  if (uncrossedArylPlacement) {
+    return uncrossedArylPlacement;
+  }
+
   const bridgedRootRetry = tryMixedOriginalBridgedRoot(layoutGraph, component, adjacency, resolvedScaffoldPlan, bondLength, options, initialization.state.rootRingSystem, primaryAudit);
   if (bridgedRootRetry) {
     return bridgedRootRetry;
@@ -24530,6 +24545,17 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
   let rootRetryAttemptCount = 0;
   const ringRootCandidates = (resolvedScaffoldPlan.candidates ?? []).filter(candidate => candidate.type === 'ring-system' && candidate.id !== resolvedScaffoldPlan.rootScaffold.id);
   const alternateRootCandidates = prioritizeMixedCrossingRoots(layoutGraph, adjacency, ringRootCandidates, bestPlacement, bestAudit).slice(0, MIXED_ROOT_RETRY_LIMITS.maxAlternateRootCandidates);
+  const prioritizeReadableProjection =
+    primaryResult.supported &&
+    !options?.rootLayoutOverride &&
+    resolvedScaffoldPlan.rootScaffold.family === 'bridged' &&
+    layoutGraph.fixedCoords.size === 0 &&
+    !layoutGraph.traits.containsMetal &&
+    bestAudit.inwardRingSubstituentCount > 0 &&
+    bestAudit.inwardRingSubstituentCount === bestAudit.ringSubstituentReadabilityFailureCount &&
+    bestAudit.severeOverlapCount === 0 &&
+    bestAudit.bondLengthFailureCount === 0 &&
+    bestAudit.visibleHeavyBondCrossingFailureCount === 0;
 
   for (const alternateRootCandidate of alternateRootCandidates) {
     rootRetryAttemptCount++;
@@ -24539,6 +24565,11 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
       rootScaffold: alternateRootCandidate
     });
     const alternateAudit = auditMixedPlacement(layoutGraph, alternatePlacement, bondLength);
+    // An exact exit angle is not worth retaining an inward branch if a
+    // complete alternative is readable without adding strain or contacts.
+    if (prioritizeReadableProjection && isCleanMixedProjectionReplacement(alternatePlacement, alternateAudit, primaryAudit)) {
+      return { ...alternatePlacement, rootRetryAttemptCount, rootRetryUsed: true };
+    }
     if (
       isBetterMixedRootPlacement(alternatePlacement, alternateAudit, bestPlacement, bestAudit, layoutGraph.canonicalAtomRank, layoutGraph, bondLength, rootPreviewScoreCache, rootPlacementMetricsCache)
     ) {
@@ -24551,6 +24582,26 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
     }
   }
 
+  if (prioritizeReadableProjection && !bestAudit.ok && bondLength !== DEFAULT_BOND_LENGTH && alternateRootCandidates.length > 0) {
+    // Attachment scoring can choose a different pose at another scale. Try
+    // just the first alternate root at the reference scale, and validate the
+    // scaled-back coordinates at the original target before using them.
+    rootRetryAttemptCount++;
+    const referenceGraph = { ...layoutGraph, options: { ...layoutGraph.options, bondLength: DEFAULT_BOND_LENGTH } };
+    const referencePlacement = layoutMixedFamily(referenceGraph, component, adjacency, resolvedScaffoldPlan, DEFAULT_BOND_LENGTH, {
+      ...(options ?? {}),
+      disableAlternateRootRetry: true,
+      disableMacrocycleKamadaKawaiRootRetry: true,
+      rootScaffold: alternateRootCandidates[0]
+    });
+    const scale = bondLength / DEFAULT_BOND_LENGTH;
+    const scaledPlacement = { ...referencePlacement, coords: new Map([...referencePlacement.coords].map(([atomId, { x, y }]) => [atomId, { x: x * scale, y: y * scale }])) };
+    const scaledAudit = auditMixedPlacement(layoutGraph, scaledPlacement, bondLength);
+    if (isCleanMixedProjectionReplacement(scaledPlacement, scaledAudit, primaryAudit)) {
+      return { ...scaledPlacement, rootRetryAttemptCount, rootRetryUsed: true };
+    }
+  }
+
   resolveRingAttachedLinearMultipleCrowding(layoutGraph, bestPlacement.coords, bestPlacement.bondValidationClasses, bondLength);
 
   return {
@@ -24558,6 +24609,66 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
     rootRetryAttemptCount,
     rootRetryUsed: bestPlacement.rootScaffoldId !== primaryResult.rootScaffoldId
   };
+}
+
+/**
+ * Checks whether a readable alternate root preserves the geometry of a
+ * projected mixed pose before any soft exit-angle ranking is considered.
+ * @param {object} placement - Alternate mixed placement.
+ * @param {object} audit - Alternate audited at the requested bond length.
+ * @param {object} baselineAudit - Initial root audit.
+ * @returns {boolean} Whether the replacement is clean with no increased strain.
+ */
+function isCleanMixedProjectionReplacement(placement, audit, baselineAudit) {
+  return (
+    placement.supported &&
+    audit.ok &&
+    mixedAuditCountsDoNotRegress(audit, baselineAudit) &&
+    audit.maxBondLengthDeviation <= baselineAudit.maxBondLengthDeviation + IMPROVEMENT_EPSILON &&
+    audit.meanBondLengthDeviation <= baselineAudit.meanBondLengthDeviation + IMPROVEMENT_EPSILON
+  );
+}
+
+/**
+ * Tries the existing branch-orientation search on a bond-clean polyaryl pose
+ * whose remaining defect is multiple planar crossings. The larger branch
+ * budget is restricted to this placement candidate; final retouch keeps its
+ * smaller default budget.
+ * @param {object} layoutGraph - Layout graph shell.
+ * @param {object} scaffoldPlan - Selected scaffold plan.
+ * @param {object} placement - Completed primary mixed placement.
+ * @param {object} baselineAudit - Initial placement audit.
+ * @param {number} bondLength - Target bond length.
+ * @returns {object|null} A clean alternate placement, or null.
+ */
+function tryMixedCrossedArylBranches(layoutGraph, scaffoldPlan, placement, baselineAudit, bondLength) {
+  if (
+    !placement.supported ||
+    layoutGraph.fixedCoords.size > 0 ||
+    baselineAudit.bondLengthFailureCount !== 0 ||
+    baselineAudit.severeOverlapCount !== 0 ||
+    baselineAudit.ringSubstituentReadabilityFailureCount !== 0 ||
+    baselineAudit.visibleHeavyBondCrossingFailureCount < 2 ||
+    baselineAudit.visibleHeavyBondCrossingCount !== baselineAudit.visibleHeavyBondCrossingFailureCount
+  ) {
+    return null;
+  }
+  const rings = scaffoldPlan.candidates.filter(candidate => candidate.type === 'ring-system');
+  if (rings.length < 3 || rings.some(ring => ring.family !== 'isolated-ring' || ring.aromaticRingCount !== 1)) {
+    return null;
+  }
+  const coords = new Map(placement.coords);
+  const { changed } = resolveRingSubstituentBranchCrossings(layoutGraph, coords, placement.bondValidationClasses, bondLength, {
+    fastAcceptClean: true,
+    maxLayoutHeavyAtoms: 60,
+    maxMovedHeavyAtoms: 20
+  });
+  if (!changed) {
+    return null;
+  }
+  const alternate = { ...placement, coords };
+  const audit = auditMixedPlacement(layoutGraph, alternate, bondLength);
+  return audit.ok && mixedAuditCountsDoNotRegress(audit, baselineAudit) && audit.maxBondLengthDeviation <= baselineAudit.maxBondLengthDeviation + IMPROVEMENT_EPSILON ? alternate : null;
 }
 
 /**

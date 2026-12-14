@@ -689,5 +689,7 @@ export const bugMolecules = [
   'CC(C)(C)[Si](C(O)C1CC(=O)CO1)(C1=CC=CC=C1)C1=CC=CC=C1',
   'BrC1=CC=C2CC3C(CC2=C1)C1OC3C2=CC=CC=C12',
   String.raw`CCC\C=C/C=C/C=C/[C@]12O[C@@H]3[C@@H]4[C@@H]5O[C@]5(CO)[C@@H](O)[C@@]6(O)[C@@H](C=C(C)C6=O)[C@@]4(O1)[C@H](C)[C@@H](OC(=O)C)[C@]3(O2)C(=C)C`,
-  'O[C@@H](C[C@@H](Cc1ccccc1)C(=O)NC2[C@H](O)Cc3ccccc23)CN4[C@@H](Cc5ccccc5)C[C@H](Cc6cccc(c6)C(=O)NCCN7CCOCC7)C4=O'
+  'O[C@@H](C[C@@H](Cc1ccccc1)C(=O)NC2[C@H](O)Cc3ccccc23)CN4[C@@H](Cc5ccccc5)C[C@H](Cc6cccc(c6)C(=O)NCCN7CCOCC7)C4=O',
+  'CCC1=CC(=CC=C1O)C(C1=CC=C(O)C(CC)=C1)C1=CC=CC=C1C(C1=CC=C(O)C(CC)=C1)C1=CC=C(O)C(CC)=C1',
+  '[H][C@](CO)(C(=O)O[C@@]1([H])C[C@@]2([H])[C@]3([H])O[C@]3([H])[C@@]([H])(C1)[N+]2(C)CC1CC1)C1=CC=CC=C1'
 ];

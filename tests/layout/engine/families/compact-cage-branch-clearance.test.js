@@ -11,6 +11,52 @@ import { assertFiniteHeavyCoordinates } from '../support/layout-assertions.js';
 describe('projected bridged cage branch placement', () => {
   const polyeneCage = String.raw`CCC\C=C/C=C/C=C/[C@]12O[C@@H]3[C@@H]4[C@@H]5O[C@]5(CO)[C@@H](O)[C@@]6(O)[C@@H](C=C(C)C6=O)[C@@]4(O1)[C@H](C)[C@@H](OC(=O)C)[C@]3(O2)C(=C)C`;
 
+  it('keeps a ring-bearing branch outside the projected ammonium cage', () => {
+    const smiles = '[H][C@](CO)(C(=O)O[C@@]1([H])C[C@@]2([H])[C@]3([H])O[C@]3([H])[C@@]([H])(C1)[N+]2(C)CC1CC1)C1=CC=CC=C1';
+    const methyl = smiles.replace('[N+]2(C)CC1CC1', '[N+]2(C)C');
+    const deoxy = smiles.replace('(CO)', '(C)');
+    for (const [fixture, scales] of [
+      [smiles, [0.75, 1.5, 3]],
+      [methyl, [1.5]],
+      [deoxy, [1.5]]
+    ]) {
+      for (const bondLength of scales) {
+        for (const suppressH of [true, false]) {
+          const options = { bondLength, suppressH, auditTelemetry: true };
+          const generated = generateCoords(parseSMILES(fixture), options);
+          const before = structuredClone(generated.coords);
+          const refined = refineCoords(parseSMILES(fixture), { ...options, existingCoords: generated.coords });
+          for (const result of [generated, refined]) {
+            const audit = result.metadata.audit;
+            assert.equal(audit.inwardRingSubstituentCount, 0, `${fixture}, ${bondLength}, suppressH=${suppressH}`);
+            assert.equal(audit.ringSubstituentReadabilityFailureCount, 0);
+            assert.equal(audit.visibleHeavyBondCrossingFailureCount, 0);
+            assert.equal(audit.bondLengthFailureCount, 0);
+            assert.equal(audit.stereoContradiction, false);
+            assert.equal(audit.ok, true);
+            assertFiniteHeavyCoordinates(result);
+            if (fixture === smiles) {
+              assert.equal(audit.visibleHeavyBondCrossingCount, 1);
+              if (suppressH) {
+                assert.ok(audit.maxBondLengthDeviation <= bondLength * 0.182 + 1e-8);
+              }
+            }
+          }
+          assert.deepEqual(generated.coords, before);
+          if (fixture === smiles && suppressH && bondLength <= 1.5) {
+            assert.deepEqual(generateCoords(parseSMILES(fixture), options).coords, before);
+            const fixedCoords = new Map([['N21', { ...before.get('N21') }]]);
+            const anchored = refineCoords(parseSMILES(fixture), { ...options, fixedCoords, existingCoords: generated.coords });
+            assert.deepEqual(anchored.coords.get('N21'), before.get('N21'));
+            assert.deepEqual(fixedCoords.get('N21'), before.get('N21'));
+            assert.equal(anchored.metadata.audit.ok, true);
+          }
+        }
+      }
+    }
+    assert.equal(bugMolecules.filter(example => example === smiles).length, 1);
+  });
+
   it('chooses a cage projection with room for the unsaturated branches', () => {
     for (const bondLength of [0.75, 1.5, 3]) {
       for (const suppressH of [true, false]) {

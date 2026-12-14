@@ -25,6 +25,41 @@ const RUN_LAYOUT_STRESS_TESTS = process.env.RUN_LAYOUT_STRESS === '1';
 const stressIt = RUN_LAYOUT_STRESS_TESTS ? it : it.skip;
 
 describe('layout/engine/placement/component-layout', () => {
+  it('separates crossed ring-bearing branches in a polyaryl layout', () => {
+    const smiles = 'CCC1=CC(=CC=C1O)C(C1=CC=C(O)C(CC)=C1)C1=CC=CC=C1C(C1=CC=C(O)C(CC)=C1)C1=CC=C(O)C(CC)=C1';
+    for (const [fixture, scales] of [
+      [smiles, [0.75, 1.5, 3]],
+      [smiles.replace(/^CCC1/, 'CC1'), [1.5]]
+    ]) {
+      for (const bondLength of scales) {
+        for (const suppressH of [true, false]) {
+          const options = { bondLength, suppressH, auditTelemetry: true };
+          const generated = generateCoords(parseSMILES(fixture), options);
+          const before = structuredClone(generated.coords);
+          const refined = refineCoords(parseSMILES(fixture), { ...options, existingCoords: generated.coords });
+          for (const result of [generated, refined]) {
+            const audit = result.metadata.audit;
+            assert.equal(audit.visibleHeavyBondCrossingFailureCount, 0, `${fixture}, ${bondLength}, suppressH=${suppressH}`);
+            assert.equal(audit.labelOverlapCount, 0);
+            assert.equal(audit.ok, true);
+            assert.ok(audit.maxBondLengthDeviation <= bondLength * 0.05 + 1e-8);
+            assertFiniteHeavyCoordinates(result);
+          }
+          assert.deepEqual(generated.coords, before);
+          if (fixture === smiles && bondLength === 1.5 && suppressH) {
+            assert.deepEqual(generateCoords(parseSMILES(fixture), options).coords, before);
+            const fixedCoords = new Map([['C25', { ...before.get('C25') }]]);
+            const anchored = refineCoords(parseSMILES(fixture), { ...options, existingCoords: generated.coords, fixedCoords });
+            assert.deepEqual(anchored.coords.get('C25'), before.get('C25'));
+            assert.deepEqual(fixedCoords.get('C25'), before.get('C25'));
+            assert.equal(anchored.metadata.audit.ok, true);
+          }
+        }
+      }
+    }
+    assert.equal(bugMolecules.filter(example => example === smiles).length, 1);
+  });
+
   it('places crowded aryl linkers without crossing the neighboring ring exit', () => {
     const smiles = 'O[C@@H](C[C@@H](Cc1ccccc1)C(=O)NC2[C@H](O)Cc3ccccc23)CN4[C@@H](Cc5ccccc5)C[C@H](Cc6cccc(c6)C(=O)NCCN7CCOCC7)C4=O';
     const shortenedArm = smiles.replace('C(=O)NCCN7CCOCC7', 'C');

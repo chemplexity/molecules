@@ -1,5 +1,13 @@
 # Change Log
 
+## 2026-12-13
+
+- Keep ring-bearing branches outside bridged cages with hydrogens hidden.
+
+## 2026-12-12
+
+- Separate crossed ring-bearing branches in polyaryl layouts.
+
 ## 2026-12-11
 
 - Preserve projected bond validation for unchanged spiro macrocycles.
