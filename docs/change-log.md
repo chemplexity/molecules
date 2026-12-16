@@ -1,5 +1,10 @@
 # Change Log
 
+## 2026-12-15
+
+- Preserve projected bond validation when refining unchanged bridged macrocycles.
+- Clear residual heavy-atom overlaps in crowded bridged macrocycle projections.
+
 ## 2026-12-13
 
 - Keep ring-bearing branches outside bridged cages with hydrogens hidden.

@@ -9,6 +9,56 @@ import { AUDIT_CORPUS } from './support/audit-corpus.js';
 
 const SUBSTITUTED_QUATERNARY_CAGE = 'CC[N+]12CCC(CC1)CC2OC1(CCCN(C1)C(=O)CC1=CC=CC(OC(C)C)=C1)C1=CC=C(Cl)C(Cl)=C1';
 
+describe('preserved projected bridged macrocycle validation', () => {
+  const bicyclic = '[H][C@]1(CC2=CC=C(OCCCCC(=O)N[C@@]([H])(C(C)C)C(=O)N1)C=C2)C(O)=O';
+  const porphyrinoid = 'Oc1cccc(c1)c2c3C=Cc([nH]3)c(c4cccc(O)c4)c5ccc(n5)c(c6cccc(O)c6)c7ccc([nH]7)c(c8cccc(O)c8)c9nc2C(O)(c%10cc(cc(c%10)C(CC)(F)F)C(F)(F)F)C9(O)c%11cc(cc(c%11)C(F)(F)F)C(F)(F)F';
+  for (const [name, smiles, scales] of [
+    ['a single bridged connection', bicyclic, [0.75, 1.5, 3]],
+    ['multiple bridged connections', porphyrinoid, [0.75, 1.5, 3]],
+    ['the methyl-substituted control', bicyclic.replace('C(C)C', 'C'), [1.5]]
+  ]) {
+    it(`preserves the bond geometry and audit for ${name}`, () => {
+      for (const bondLength of scales) {
+        for (const suppressH of [true, false]) {
+          const options = { bondLength, suppressH, auditTelemetry: true, stageTelemetry: true };
+          const generated = generateCoords(parseSMILES(smiles), options);
+          const before = structuredClone(generated.coords);
+          const refined = refineCoords(parseSMILES(smiles), { ...options, existingCoords: generated.coords });
+          assert.equal(generated.metadata.audit.ok, true);
+          assert.equal(refined.metadata.placementAudit.bondLengthFailureCount, 0, `${bondLength}, suppressH=${suppressH}`);
+          assert.deepEqual(refined.metadata.audit, generated.metadata.audit);
+          assert.deepEqual(refined.coords, before);
+          assert.deepEqual(generated.coords, before);
+          if (smiles === bicyclic && bondLength === 1.5 && suppressH) {
+            const transformed = new Map([...before].map(([id, { x, y }]) => [id, { x: 9 + 0.6 * x - 0.8 * y, y: -6 + 0.8 * x + 0.6 * y }]));
+            const fixedCoords = new Map(['C19', 'C26', 'O8'].map(id => [id, { ...transformed.get(id) }]));
+            const transformedBefore = structuredClone(transformed);
+            const fixedBefore = structuredClone(fixedCoords);
+            const anchored = refineCoords(parseSMILES(smiles), { ...options, existingCoords: transformed, fixedCoords });
+            assert.equal(anchored.metadata.audit.ok, true);
+            assert.deepEqual(anchored.coords, transformedBefore);
+            assert.deepEqual(transformed, transformedBefore);
+            assert.deepEqual(fixedCoords, fixedBefore);
+          }
+        }
+      }
+    });
+  }
+
+  it('keeps unrelated branches planar and rejects bulk stretching of a single-bridge projection', () => {
+    const { layoutGraph: graph, coords } = generateCoords(parseSMILES(bicyclic));
+    const ringIds = new Set(graph.ringSystems[0].atomIds);
+    const classes = assignPreservedBondValidationClasses(graph, graph.components[0], new Map(), coords);
+    for (const bond of graph.bonds.values()) {
+      assert.equal(classes.get(bond.id), ringIds.has(bond.a) && ringIds.has(bond.b) ? 'bridged' : 'planar');
+    }
+    const distorted = new Map([...coords].map(([id, { x, y }]) => [id, { x: x * 1.1, y: y * 1.1 }]));
+    const distortedClasses = assignPreservedBondValidationClasses(graph, graph.components[0], new Map(), distorted);
+    assert.ok([...distortedClasses.values()].every(value => value === 'planar'));
+    assert.ok(auditLayout(graph, distorted, { bondValidationClasses: distortedClasses }).bondLengthFailureCount > 2);
+  });
+});
+
 describe('preserved projected spiro macrocycle validation', () => {
   it('keeps unchanged spiro junction bonds valid without relaxing unrelated strain', () => {
     const smiles = String.raw`NC(=O)C[C@@H]1NC(=O)C2(CCCCC2)NC(=O)C[C@H](\C=C\C[C@H](CNC1=O)CC1=CC=CC2=CC=CC=C12)C1=CC=C(C=C1)CP(O)(O)=O`;

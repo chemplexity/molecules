@@ -61,6 +61,7 @@ import { layoutIsolatedRingFamily } from './isolated-ring.js';
 import { computeMacrocycleAngularBudgets, layoutMacrocycleFamily, layoutMacrocycleKamadaKawaiRescue } from './macrocycle.js';
 import { layoutSpiroFamily } from './spiro.js';
 import { classifyRingSystemFamily } from '../model/scaffold-plan.js';
+import { inspectEZStereo } from '../stereo/ez.js';
 import { isMetalAtom } from '../topology/metal-centers.js';
 import {
   BRIDGED_KK_LIMITS,
@@ -6421,6 +6422,39 @@ function buildMacrocycleMixedRootKamadaKawaiLayouts(layoutGraph, scaffoldPlan, b
     placements.push(placement);
   }
   return placements;
+}
+
+/**
+ * Builds one compact variant of the tight unseeded macrocycle scaffold when
+ * the ordinary root candidates leave overlapping labels and atoms on an
+ * otherwise bond-clean projection. Scale only the scaffold; branches are
+ * placed again at the requested bond length.
+ * @param {object} layoutGraph - Layout graph shell.
+ * @param {object} ringSystem - Existing macrocycle retry root.
+ * @param {number} bondLength - Target bond length.
+ * @param {object} audit - Best completed root placement audit.
+ * @returns {object|null} One compact scaffold candidate, if eligible.
+ */
+function buildCompactMacrocycleRootForContact(layoutGraph, ringSystem, bondLength, audit) {
+  if (
+    layoutGraph.fixedCoords.size > 0 ||
+    layoutGraph.traits.containsMetal ||
+    audit.severeOverlapCount === 0 ||
+    audit.labelOverlapCount === 0 ||
+    audit.bondLengthFailureCount !== 0 ||
+    audit.visibleHeavyBondCrossingCount === 0 ||
+    audit.visibleHeavyBondCrossingFailureCount !== 0
+  ) {
+    return null;
+  }
+  const rings = ringsForRingSystem(layoutGraph, ringSystem);
+  const seed = layoutMacrocycleKamadaKawaiRescue(rings, bondLength, {
+    layoutGraph,
+    seedMode: 'unseeded',
+    threshold: 0.05,
+    scaleFactors: [0.96]
+  });
+  return wrapRingSystemPlacementResult(layoutGraph, ringSystem, 'macrocycle', seed);
 }
 
 /**
@@ -24514,8 +24548,8 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
 
   if (shouldTryMacrocycleMixedRootKamadaKawaiRescue(layoutGraph, resolvedScaffoldPlan, primaryAudit, options)) {
     const rootRingSystemId = Number(resolvedScaffoldPlan.rootScaffold.id.slice('ring-system:'.length));
-    for (const kkRootLayout of buildMacrocycleMixedRootKamadaKawaiLayouts(layoutGraph, resolvedScaffoldPlan, bondLength, primaryResult.coords)) {
-      const kkRootPlacement = layoutMixedFamily(layoutGraph, component, adjacency, resolvedScaffoldPlan, bondLength, {
+    const placeWithKkRoot = kkRootLayout =>
+      layoutMixedFamily(layoutGraph, component, adjacency, resolvedScaffoldPlan, bondLength, {
         ...(options ?? {}),
         disableAlternateRootRetry: true,
         disableMacrocycleKamadaKawaiRootRetry: true,
@@ -24524,12 +24558,29 @@ export function layoutMixedFamily(layoutGraph, component, adjacency, scaffoldPla
           layout: kkRootLayout
         }
       });
+    for (const kkRootLayout of buildMacrocycleMixedRootKamadaKawaiLayouts(layoutGraph, resolvedScaffoldPlan, bondLength, primaryResult.coords)) {
+      const kkRootPlacement = placeWithKkRoot(kkRootLayout);
       const kkRootAudit = auditMixedPlacement(layoutGraph, kkRootPlacement, bondLength);
       if (
         isBetterMixedRootPlacement(kkRootPlacement, kkRootAudit, bestPlacement, bestAudit, layoutGraph.canonicalAtomRank, layoutGraph, bondLength, rootPreviewScoreCache, rootPlacementMetricsCache)
       ) {
         bestPlacement = kkRootPlacement;
         bestAudit = kkRootAudit;
+      }
+    }
+    const compactRoot = buildCompactMacrocycleRootForContact(layoutGraph, layoutGraph.ringSystemById.get(rootRingSystemId), bondLength, bestAudit);
+    if (compactRoot) {
+      const candidate = placeWithKkRoot(compactRoot);
+      const audit = auditMixedPlacement(layoutGraph, candidate, bondLength);
+      if (
+        candidate.supported &&
+        audit.ok &&
+        mixedAuditCountsDoNotRegress(audit, bestAudit) &&
+        audit.maxBondLengthDeviation <= bestAudit.maxBondLengthDeviation + IMPROVEMENT_EPSILON &&
+        audit.meanBondLengthDeviation <= bestAudit.meanBondLengthDeviation + IMPROVEMENT_EPSILON &&
+        inspectEZStereo(layoutGraph, candidate.coords).violationCount === 0
+      ) {
+        return { ...candidate, rootRetryUsed: true };
       }
     }
   }

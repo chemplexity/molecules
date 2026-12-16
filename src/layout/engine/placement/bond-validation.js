@@ -1,6 +1,6 @@
 /** @module placement/bond-validation */
 
-import { AUDIT_PLANAR_VALIDATION, BRIDGED_VALIDATION, FUSED_RESCUE_LIMITS } from '../constants.js';
+import { AUDIT_PLANAR_VALIDATION, BRIDGED_VALIDATION, FUSED_RESCUE_LIMITS, IMPROVEMENT_EPSILON } from '../constants.js';
 import { getTemplateById } from '../templates/library.js';
 import { buildScaffoldPlan } from '../model/scaffold-plan.js';
 import { isMetalAtom } from '../topology/metal-centers.js';
@@ -108,6 +108,10 @@ function supportsProjectedFusedFallback(candidate) {
  * Spiro-only macrocycles also use the incomplete-seed fallback, but require
  * all nonplanar bond lengths to be local to spiro junctions so a uniformly
  * distorted or otherwise stretched macrocycle is not reclassified.
+ * Bridged-only macrocycles require nonplanar lengths at the junctions and a
+ * bond-length spread that cannot come from uniformly scaling planar geometry.
+ * A single bridged connection must keep all its deviations at that junction;
+ * multiple bridges can distribute distortion over the small ring perimeters.
  * Multiple planar failures are required so an isolated
  * malformed bond cannot relax an otherwise planar scaffold. Fused candidates
  * must also contain both compression and extension, distinguishing a projected
@@ -130,21 +134,26 @@ function hasProjectedFallbackGeometry(layoutGraph, candidate, coords) {
   const projectedMetalMacrocycle = candidate.family === 'macrocycle' && candidate.ringIds.length >= 3 && candidate.atomIds.some(id => isMetalAtom(layoutGraph.sourceMolecule.atoms.get(id)));
   const projectedHybridMacrocycle = candidate.family === 'macrocycle' && (connectionKinds.size >= 2 || projectedMetalMacrocycle);
   const projectedSpiroMacrocycle = candidate.family === 'macrocycle' && !projectedHybridMacrocycle && connectionKinds.size === 1 && connectionKinds.has('spiro');
+  const projectedBridgedMacrocycle = candidate.family === 'macrocycle' && !projectedHybridMacrocycle && connectionKinds.size === 1 && connectionKinds.has('bridged');
   // An unmatched fused ring system is connected and has only fused edges.
   // At least one edge per ring therefore means its adjacency contains a cycle,
   // which is precisely what routes fresh placement through the pericondensed path.
   const projectedPericondensed = candidate.family === 'fused' && candidate.aromaticRingCount === 0 && connections.length >= ringIds.size;
   const projectedFusedFallback = supportsProjectedFusedFallback(candidate) || projectedPericondensed;
-  if (!projectedHybridMacrocycle && !projectedSpiroMacrocycle && !projectedFusedFallback) {
+  if (!projectedHybridMacrocycle && !projectedSpiroMacrocycle && !projectedBridgedMacrocycle && !projectedFusedFallback) {
     return false;
   }
 
-  const spiroJunctionIds = projectedSpiroMacrocycle ? new Set(connections.flatMap(connection => connection.sharedAtomIds)) : null;
+  const junctionIds = projectedSpiroMacrocycle || projectedBridgedMacrocycle ? new Set(connections.flatMap(connection => connection.sharedAtomIds)) : null;
+  const requiresLocalDistortion = projectedSpiroMacrocycle || (projectedBridgedMacrocycle && connections.length === 1);
   const atomIds = new Set(candidate.atomIds);
   const bondLength = layoutGraph.options.bondLength;
   let planarFailureCount = 0;
   let compressedPlanarFailureCount = 0;
   let stretchedPlanarFailureCount = 0;
+  let junctionFailureCount = 0;
+  let minRatio = Infinity;
+  let maxRatio = 0;
   let totalDeviation = 0;
   let sampleCount = 0;
   for (const bond of layoutGraph.bonds.values()) {
@@ -167,9 +176,11 @@ function hasProjectedFallbackGeometry(layoutGraph, candidate, coords) {
       return false;
     }
     if (ratio < AUDIT_PLANAR_VALIDATION.minBondLengthFactor || ratio > AUDIT_PLANAR_VALIDATION.maxBondLengthFactor) {
-      if (spiroJunctionIds && !spiroJunctionIds.has(bond.a) && !spiroJunctionIds.has(bond.b)) {
+      const touchesJunction = junctionIds?.has(bond.a) || junctionIds?.has(bond.b);
+      if (requiresLocalDistortion && !touchesJunction) {
         return false;
       }
+      junctionFailureCount += touchesJunction ? 1 : 0;
       planarFailureCount++;
       if (ratio < AUDIT_PLANAR_VALIDATION.minBondLengthFactor) {
         compressedPlanarFailureCount++;
@@ -177,6 +188,8 @@ function hasProjectedFallbackGeometry(layoutGraph, candidate, coords) {
         stretchedPlanarFailureCount++;
       }
     }
+    minRatio = Math.min(minRatio, ratio);
+    maxRatio = Math.max(maxRatio, ratio);
     totalDeviation += Math.abs(ratio - 1);
     sampleCount++;
   }
@@ -184,7 +197,9 @@ function hasProjectedFallbackGeometry(layoutGraph, candidate, coords) {
     planarFailureCount >= 2 &&
     sampleCount > 0 &&
     totalDeviation / sampleCount <= BRIDGED_VALIDATION.maxMeanDeviation &&
-    (!(projectedFusedFallback || projectedMetalMacrocycle) || (compressedPlanarFailureCount > 0 && stretchedPlanarFailureCount > 0))
+    (!(projectedFusedFallback || projectedMetalMacrocycle) || (compressedPlanarFailureCount > 0 && stretchedPlanarFailureCount > 0)) &&
+    (!projectedBridgedMacrocycle ||
+      (junctionFailureCount >= 2 && maxRatio / minRatio > AUDIT_PLANAR_VALIDATION.maxBondLengthFactor / AUDIT_PLANAR_VALIDATION.minBondLengthFactor + IMPROVEMENT_EPSILON))
   );
 }
 

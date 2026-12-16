@@ -11,6 +11,48 @@ import { assertFiniteHeavyCoordinates } from '../support/layout-assertions.js';
 describe('projected bridged cage branch placement', () => {
   const polyeneCage = String.raw`CCC\C=C/C=C/C=C/[C@]12O[C@@H]3[C@@H]4[C@@H]5O[C@]5(CO)[C@@H](O)[C@@]6(O)[C@@H](C=C(C)C6=O)[C@@]4(O1)[C@H](C)[C@@H](OC(=O)C)[C@]3(O2)C(=C)C`;
 
+  it('separates a projected aza macrocycle with hydrogens shown', () => {
+    const smiles = 'O[C@@]12CC\\C=C/CCCCN3CC[C@@H](C(=C1)c4c5[nH]c6ccccc6c5cc[n+]4[O-])[C@]7(C[C@@H]8\\C=C/CCCCN8[C@@H]27)C3';
+    for (const bondLength of [0.75, 1.5, 3]) {
+      for (const suppressH of [true, false]) {
+        const options = { bondLength, suppressH, auditTelemetry: true };
+        const generated = generateCoords(parseSMILES(smiles), options);
+        const before = structuredClone(generated.coords);
+        const refined = refineCoords(parseSMILES(smiles), { ...options, existingCoords: generated.coords });
+        for (const result of [generated, refined]) {
+          const audit = result.metadata.audit;
+          assert.equal(audit.severeOverlapCount, 0, `${bondLength}, suppressH=${suppressH}`);
+          assert.equal(audit.visibleHeavyBondCrossingCount, 3);
+          assert.equal(audit.visibleHeavyBondCrossingFailureCount, 0);
+          assert.equal(audit.bondLengthFailureCount, 0);
+          assert.equal(audit.labelOverlapCount, 0);
+          assert.equal(audit.stereoContradiction, false);
+          assert.equal(audit.ok, true);
+          assertFiniteHeavyCoordinates(result);
+        }
+        assert.deepEqual(generated.coords, before);
+        if (bondLength === 3 && !suppressH) {
+          assert.ok(generated.metadata.audit.maxBondLengthDeviation < 0.31 * bondLength);
+          assert.deepEqual(generateCoords(parseSMILES(smiles), options).coords, before);
+          const fixedCoords = new Map([['N11', { ...before.get('N11') }]]);
+          const anchored = refineCoords(parseSMILES(smiles), { ...options, existingCoords: generated.coords, fixedCoords });
+          assert.deepEqual(anchored.coords.get('N11'), before.get('N11'));
+          assert.deepEqual(fixedCoords.get('N11'), before.get('N11'));
+          assert.equal(anchored.metadata.audit.ok, true);
+        }
+      }
+    }
+    const phenyl = smiles.replace('c4c5[nH]c6ccccc6c5cc[n+]4[O-]', 'c4ccccc4');
+    for (const suppressH of [true, false]) {
+      const options = { bondLength: 3, suppressH, auditTelemetry: true };
+      const generated = generateCoords(parseSMILES(phenyl), options);
+      const refined = refineCoords(parseSMILES(phenyl), { ...options, existingCoords: generated.coords });
+      assert.equal(generated.metadata.audit.ok, true);
+      assert.equal(refined.metadata.audit.ok, true);
+    }
+    assert.equal(bugMolecules.filter(example => example === smiles).length, 1);
+  });
+
   it('keeps a ring-bearing branch outside the projected ammonium cage', () => {
     const smiles = '[H][C@](CO)(C(=O)O[C@@]1([H])C[C@@]2([H])[C@]3([H])O[C@]3([H])[C@@]([H])(C1)[N+]2(C)CC1CC1)C1=CC=CC=C1';
     const methyl = smiles.replace('[N+]2(C)CC1CC1', '[N+]2(C)C');
